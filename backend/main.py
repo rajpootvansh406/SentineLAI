@@ -1,4 +1,3 @@
-
 import os
 import io
 import zipfile
@@ -87,14 +86,9 @@ def calculate_security_score(findings):
         )
 
         penalty += first_penalty
+        penalty += (count - 1) * additional_penalty
 
-        penalty += (
-            (count - 1) * additional_penalty
-        )
-
-    score = max(0, min(100, round(100 - penalty)))
-
-    return score
+    return max(0, min(100, round(100 - penalty)))
 
 
 def get_severity_counts(findings):
@@ -180,7 +174,9 @@ def database_check():
             "message": "MySQL database connected successfully"
         }
 
-    except Exception:
+    except Exception as error:
+
+        print("DATABASE ERROR:", error)
 
         raise HTTPException(
             status_code=500,
@@ -208,25 +204,14 @@ def dashboard_stats():
         connection = get_connection()
         cursor = connection.cursor()
 
-        cursor.execute(
-            "SELECT COUNT(*) FROM scans"
-        )
-
+        cursor.execute("SELECT COUNT(*) FROM scans")
         total_scans = cursor.fetchone()[0]
 
-        cursor.execute(
-            "SELECT COUNT(*) FROM projects"
-        )
-
+        cursor.execute("SELECT COUNT(*) FROM projects")
         total_projects = cursor.fetchone()[0]
 
-        cursor.execute(
-            "SELECT COUNT(*) FROM vulnerabilities"
-        )
-
+        cursor.execute("SELECT COUNT(*) FROM vulnerabilities")
         total_vulnerabilities = cursor.fetchone()[0]
-
-        # Latest completed scan
 
         cursor.execute("""
             SELECT scan_id, security_score
@@ -247,8 +232,6 @@ def dashboard_stats():
             if latest_scan and latest_scan[1] is not None
             else None
         )
-
-        # Open vulnerability severity distribution
 
         cursor.execute("""
             SELECT UPPER(severity), COUNT(*)
@@ -354,9 +337,7 @@ def recent_scans():
                 "created_at": str(row[10]) if row[10] else None
             })
 
-        return {
-            "recent_scans": scans
-        }
+        return {"recent_scans": scans}
 
     except Exception as error:
 
@@ -382,15 +363,22 @@ def recent_scans():
 
 def validate_zip_file(zip_file):
 
-    MAX_UPLOAD_SIZE = 50 * 1024 * 1024
-    MAX_EXTRACTED_SIZE = 100 * 1024 * 1024
-    MAX_FILES = 2000
+    MAX_UPLOAD_SIZE = 200 * 1024 * 1024
+    MAX_EXTRACTED_SIZE = 500 * 1024 * 1024
+    MAX_FILES = 10000
+
+    if not zip_file:
+
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded ZIP file is empty"
+        )
 
     if len(zip_file) > MAX_UPLOAD_SIZE:
 
         raise HTTPException(
             status_code=400,
-            detail="ZIP file exceeds the 50 MB upload limit"
+            detail="ZIP file exceeds the 200 MB upload limit"
         )
 
     try:
@@ -446,7 +434,7 @@ def validate_zip_file(zip_file):
 
                     raise HTTPException(
                         status_code=400,
-                        detail="ZIP extracted size exceeds 100 MB"
+                        detail="ZIP extracted size exceeds 500 MB"
                     )
 
             return True
@@ -456,6 +444,13 @@ def validate_zip_file(zip_file):
         raise HTTPException(
             status_code=400,
             detail="Uploaded file is not a valid ZIP archive"
+        )
+
+    except (OSError, RuntimeError, ValueError) as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unable to read ZIP archive: {error}"
         )
 
 
@@ -520,7 +515,7 @@ def calculate_file_hash(file_path):
 # =========================================================
 
 @app.post("/api/upload")
-async def upload_project(file: UploadFile = File(...)):
+def upload_project(file: UploadFile = File(...)):
 
     connection = None
     cursor = None
@@ -529,8 +524,6 @@ async def upload_project(file: UploadFile = File(...)):
     scan_id = None
 
     try:
-
-        # VALIDATE FILE
 
         if (
             not file.filename
@@ -542,7 +535,10 @@ async def upload_project(file: UploadFile = File(...)):
                 detail="Please upload a ZIP file"
             )
 
-        zip_content = await file.read()
+        # Synchronous endpoint: processing runs in a
+        # FastAPI worker thread.
+
+        zip_content = file.file.read()
 
         validate_zip_file(zip_content)
 
@@ -606,7 +602,7 @@ async def upload_project(file: UploadFile = File(...)):
             extracted_folder
         )
 
-        # RUN ORCHESTRATOR
+        # RUN SECURITY SCANNER
 
         orchestrator = ScanOrchestrator()
 
@@ -723,6 +719,7 @@ async def upload_project(file: UploadFile = File(...)):
                 "LOW",
                 "INFO"
             }:
+
                 severity = "LOW"
 
             title = finding.get(
@@ -732,17 +729,10 @@ async def upload_project(file: UploadFile = File(...)):
 
             fingerprint = generate_fingerprint(finding)
 
-            # Avoid duplicate findings inside the same scan
-
             if fingerprint in saved_fingerprints:
                 continue
 
             saved_fingerprints.add(fingerprint)
-
-            # Important:
-            # A fingerprint must be unique per scan.
-            # This prevents previous scans from blocking
-            # the same finding in a new scan.
 
             database_fingerprint = hashlib.sha256(
                 f"{scan_id}:{fingerprint}".encode("utf-8")
@@ -784,6 +774,7 @@ async def upload_project(file: UploadFile = File(...)):
                 "MEDIUM",
                 "LOW"
             }:
+
                 confidence = "MEDIUM"
 
             owasp_category = finding.get(
@@ -839,9 +830,6 @@ async def upload_project(file: UploadFile = File(...)):
                 "OPEN",
                 database_fingerprint
             ))
-
-            # Only findings successfully inserted into
-            # MySQL are included in the final score.
 
             if cursor.rowcount > 0:
 
@@ -1038,9 +1026,6 @@ def get_vulnerability_reports(
 
             query += """
                 WHERE v.scan_id = %s
-            """
-
-            query += """
                 ORDER BY v.vulnerability_id DESC
             """
 
