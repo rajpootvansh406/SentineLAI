@@ -10,16 +10,17 @@ class ConfigurationAnalysisAgent:
         self.agent_name = "Configuration Analysis Agent"
 
         self.supported_files = {
-            ".py",
-            ".js",
-            ".ts",
-            ".json",
-            ".yaml",
-            ".yml",
-            ".toml",
-            ".ini",
-            ".cfg",
-            ".env"
+            ".py", ".js", ".ts", ".json",
+            ".yaml", ".yml", ".toml",
+            ".ini", ".cfg", ".env"
+        }
+
+        self.environment_files = {
+            ".env",
+            ".env.example",
+            ".env.template",
+            ".env.development",
+            ".env.production"
         }
 
         self.patterns = [
@@ -74,21 +75,7 @@ class ConfigurationAnalysisAgent:
                     "A cookie security setting may be disabled.",
                 "recommendation":
                     "Enable Secure and HttpOnly cookie attributes where appropriate."
-            },
-
-            {
-                "name": "Potentially Exposed Environment File",
-                "pattern": re.compile(
-                    r"\.env",
-                    re.IGNORECASE
-                ),
-                "severity": "LOW",
-                "description":
-                    "An environment file reference was detected.",
-                "recommendation":
-                    "Ensure environment files containing secrets are not publicly accessible or committed to source control."
             }
-
         ]
 
         self.skipped_directories = {
@@ -102,6 +89,12 @@ class ConfigurationAnalysisAgent:
             "build"
         }
 
+    def is_supported_file(self, file_path):
+
+        return (
+            file_path.name in self.environment_files
+            or file_path.suffix.lower() in self.supported_files
+        )
 
     def scan_file(self, file_path, secrets_agent=None):
 
@@ -110,25 +103,15 @@ class ConfigurationAnalysisAgent:
         file_path = Path(file_path)
 
         try:
-
-            with open(
-                file_path,
-                "r",
+            lines = file_path.read_text(
                 encoding="utf-8",
                 errors="ignore"
-            ) as file:
-
-                lines = file.readlines()
+            ).splitlines()
 
         except Exception:
-
             return findings
 
-
-        for line_number, line in enumerate(
-            lines,
-            start=1
-        ):
+        for line_number, line in enumerate(lines, start=1):
 
             for rule in self.patterns:
 
@@ -138,81 +121,58 @@ class ConfigurationAnalysisAgent:
                 code_snippet = line.strip()
 
                 if secrets_agent:
-
                     code_snippet = secrets_agent.redact_secrets(
                         code_snippet
                     )
 
-
                 findings.append({
-
                     "agent": self.agent_name,
-
                     "title": rule["name"],
-
                     "severity": rule["severity"],
-
                     "file_path": str(file_path),
-
                     "line_number": line_number,
-
                     "description": rule["description"],
-
                     "recommendation": rule["recommendation"],
-
+                    "impact": rule["description"],
                     "code_snippet": code_snippet[:200],
-
                     "confidence": "MEDIUM"
-
                 })
 
-
         return findings
-
 
     def scan_directory(self, directory, secrets_agent=None):
 
         directory = Path(directory)
 
         findings = []
-
         scanned_files = []
 
         if not directory.exists():
             return findings, scanned_files
-
 
         for file_path in directory.rglob("*"):
 
             if not file_path.is_file():
                 continue
 
+            relative_parts = file_path.relative_to(
+                directory
+            ).parts
+
             if any(
                 folder in self.skipped_directories
-                for folder in file_path.parts
+                for folder in relative_parts
             ):
                 continue
 
-            if file_path.suffix.lower() not in self.supported_files:
+            if not self.is_supported_file(file_path):
                 continue
-
-            if file_path.name not in {
-                ".env",
-                ".env.example",
-                ".env.template"
-            } and file_path.suffix.lower() not in self.supported_files:
-                continue
-
 
             try:
-
                 if file_path.stat().st_size > 1_000_000:
                     continue
-
             except Exception:
-
                 continue
-
 
             relative_path = file_path.relative_to(
                 directory
@@ -220,13 +180,11 @@ class ConfigurationAnalysisAgent:
 
             scanned_files.append(relative_path)
 
-
             findings.extend(
                 self.scan_file(
                     file_path,
                     secrets_agent
                 )
             )
-
 
         return findings, scanned_files
